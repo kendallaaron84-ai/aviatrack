@@ -175,7 +175,7 @@ export async function POST(request: Request) {
     let response: Awaited<ReturnType<typeof ai.models.generateContent>>;
     try {
       response = await ai.models.generateContent({
-        model: "gemini-2.5-flash",
+        model: process.env.RAID_ANALYSIS_MODEL?.trim() || "gemini-3.5-flash-lite",
         contents: `Analyze these construction updates and map them out into structured matrix items. Extrapolate reasonable probability integers (1-4) and importance categories based on context:\n\n${textToAnalyze}`,
         config: {
           systemInstruction: systemInstructionOverride,
