@@ -62,7 +62,7 @@ for (const [name, modelError, status, code] of [
     assert.equal(calls.batch, 0);
     assert.equal(calls.commits, 0);
     assert.equal(calls.options.httpOptions.retryOptions.attempts, 3);
-    assert.deepEqual(Array.from(calls.options.httpOptions.retryOptions.httpStatusCodes), [429, 503]);
+    assert.deepEqual(Object.keys(calls.options.httpOptions.retryOptions), ["attempts"]);
   });
 }
 test("success commits exactly once", async () => {
