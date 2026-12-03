@@ -11,6 +11,32 @@ const analyzeRaidRequestSchema = z.object({
   force: z.boolean().optional(),
 }).strict();
 
+
+function retryableModelStatus(error: unknown): 429 | 503 | null {
+  const readStatus = (value: unknown): 429 | 503 | null => {
+    if (!value || typeof value !== "object") return null;
+    const details = value as Record<string, unknown>;
+    const nested = details.error && typeof details.error === "object"
+      ? details.error as Record<string, unknown>
+      : {};
+    const statuses = [details.status, details.code, nested.status, nested.code];
+    if (statuses.some((status) => status === 503 || status === "503" || status === "UNAVAILABLE")) return 503;
+    if (statuses.some((status) => status === 429 || status === "429" || status === "RESOURCE_EXHAUSTED")) return 429;
+    return null;
+  };
+
+  const status = readStatus(error);
+  if (status) return status;
+  if (error && typeof error === "object" && "message" in error && typeof error.message === "string") {
+    try {
+      return readStatus(JSON.parse(error.message));
+    } catch {
+      return null;
+    }
+  }
+  return null;
+}
+
 export async function POST(request: Request) {
   const authorization = request.headers.get("authorization");
   const token = authorization?.startsWith("Bearer ")
@@ -60,8 +86,19 @@ export async function POST(request: Request) {
     }
 
     const adminDb = admin.db;
-    const ai = new GoogleGenAI({ 
-      apiKey: geminiApiKey 
+    const ai = new GoogleGenAI({
+      apiKey: geminiApiKey,
+      // Retry only the model request, never the database write or entire sync.
+      httpOptions: {
+        retryOptions: {
+          attempts: 3,
+          initialDelay: 1,
+          maxDelay: 2,
+          expBase: 2,
+          jitter: 0.25,
+          httpStatusCodes: [429, 503],
+        },
+      },
     });
 
     const configSnap = await adminDb.collection("admin_settings").doc("risk_profile").get();
@@ -135,36 +172,50 @@ export async function POST(request: Request) {
 
     const textToAnalyze = itemsToProcess.join("\n\n");
 
-    const response = await ai.models.generateContent({
-      model: "gemini-2.5-flash",
-      contents: `Analyze these construction updates and map them out into structured matrix items. Extrapolate reasonable probability integers (1-4) and importance categories based on context:\n\n${textToAnalyze}`,
-      config: {
-        systemInstruction: systemInstructionOverride,
-        responseMimeType: "application/json",
-        responseSchema: {
-          type: "OBJECT",
-          properties: {
-            items: {
-              type: "ARRAY",
+    let response: Awaited<ReturnType<typeof ai.models.generateContent>>;
+    try {
+      response = await ai.models.generateContent({
+        model: "gemini-2.5-flash",
+        contents: `Analyze these construction updates and map them out into structured matrix items. Extrapolate reasonable probability integers (1-4) and importance categories based on context:\n\n${textToAnalyze}`,
+        config: {
+          systemInstruction: systemInstructionOverride,
+          responseMimeType: "application/json",
+          responseSchema: {
+            type: "OBJECT",
+            properties: {
               items: {
-                type: "OBJECT",
-                properties: {
-                  sourceReferenceId: { type: "STRING" },
-                  projectId: { type: "STRING" },
-                  sourceType: { type: "STRING", enum: ["Project Journal", "Field Observation"] },
-                  title: { type: "STRING" },
-                  description: { type: "STRING" },
-                  classification: { type: "STRING", enum: ["Risk", "Assumption", "Issue", "Dependency"] },
-                  importance: { type: "STRING", enum: ["Critical", "Mandatory", "High", "Medium", "Low"] },
-                  probability: { type: "INTEGER", description: "Likelihood weight score rating from 1 to 4" }
+                type: "ARRAY",
+                items: {
+                  type: "OBJECT",
+                  properties: {
+                    sourceReferenceId: { type: "STRING" },
+                    projectId: { type: "STRING" },
+                    sourceType: { type: "STRING", enum: ["Project Journal", "Field Observation"] },
+                    title: { type: "STRING" },
+                    description: { type: "STRING" },
+                    classification: { type: "STRING", enum: ["Risk", "Assumption", "Issue", "Dependency"] },
+                    importance: { type: "STRING", enum: ["Critical", "Mandatory", "High", "Medium", "Low"] },
+                    probability: { type: "INTEGER", description: "Likelihood weight score rating from 1 to 4" }
+                  },
+                  required: ["sourceReferenceId", "projectId", "sourceType", "title", "description", "classification", "importance", "probability"],
                 },
-                required: ["sourceReferenceId", "projectId", "sourceType", "title", "description", "classification", "importance", "probability"],
               },
             },
           },
         },
-      },
-    });
+      });
+    } catch (error: unknown) {
+      const status = retryableModelStatus(error);
+      if (status) {
+        console.warn("RAID model temporarily unavailable", { status });
+        return NextResponse.json({
+          error: "AI risk analysis is temporarily unavailable. Please try again shortly.",
+          code: status === 503 ? "MODEL_UNAVAILABLE" : "MODEL_RATE_LIMITED",
+          retryable: true,
+        }, { status, headers: { "Retry-After": "10" } });
+      }
+      throw error;
+    }
 
     let jsonText = response.text || "{\"items\":[]}";
     
