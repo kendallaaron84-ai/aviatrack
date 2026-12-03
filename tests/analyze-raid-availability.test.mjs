@@ -6,8 +6,8 @@ import vm from "node:vm";
 
 const source = await readFile(new URL("../src/app/api/analyze-raid/route.ts", import.meta.url), "utf8");
 const executable = stripTypeScriptTypes(source.replace(/^import .*;\r?$/gm, "").replace(/^export /gm, ""));
-function setup({ modelError, commitError, tokenError = false } = {}) {
-  const calls = { model: 0, batch: 0, writes: 0, commits: 0, options: null };
+function setup({ modelError, commitError, tokenError = false, modelName } = {}) {
+  const calls = { model: 0, batch: 0, writes: 0, commits: 0, options: null, request: null };
   const resultItem = { sourceReferenceId: "entry-1", projectId: "project-1", sourceType: "Project Journal", title: "Synthetic risk", description: "Synthetic context", classification: "Risk", importance: "Medium", probability: 2 };
   const snapshot = (docs) => ({ forEach: (fn) => docs.forEach(fn) });
   const db = {
@@ -32,14 +32,14 @@ function setup({ modelError, commitError, tokenError = false } = {}) {
   class GoogleGenAI {
     constructor(options) {
       calls.options = options;
-      this.models = { generateContent: async () => { calls.model++; if (modelError) throw modelError; return { text: JSON.stringify({ items: [resultItem] }) }; } };
+      this.models = { generateContent: async (request) => { calls.request = request; calls.model++; if (modelError) throw modelError; return { text: JSON.stringify({ items: [resultItem] }) }; } };
     }
   }
   const context = vm.createContext({
     GoogleGenAI, z,
     NextResponse: { json: (body, init) => Response.json(body, init) },
     getFirebaseAdmin: () => ({ auth: { verifyIdToken: async () => { if (tokenError) throw new Error("Invalid token"); } }, db }),
-    process: { env: { GEMINI_API_KEY: "synthetic-test-key" } },
+    process: { env: { GEMINI_API_KEY: "synthetic-test-key", RAID_ANALYSIS_MODEL: modelName } },
     console: { warn() {}, error() {} },
   });
   vm.runInContext(executable + "\nglobalThis.post = POST;", context);
@@ -95,4 +95,22 @@ test("a database failure is not misreported as model overload or replayed", asyn
   assert.equal(response.status, 500);
   assert.equal((await response.json()).retryable, undefined);
   assert.equal(calls.commits, 1);
+});
+
+test("uses the supported replacement with the existing JSON contract", async () => {
+  const { calls, post } = setup();
+  await post();
+  assert.equal(calls.request.model, "gemini-3.5-flash-lite");
+  assert.equal(calls.request.config.responseMimeType, "application/json");
+  assert.equal(calls.request.config.responseSchema.properties.items.type, "ARRAY");
+  for (const key of ["temperature", "topP", "topK", "candidateCount"]) {
+    assert.equal(calls.request.config[key], undefined);
+  }
+});
+test("model configuration stays server-controlled and trims whitespace", async () => {
+  for (const [modelName, expected] of [[" supported-model ", "supported-model"], ["  ", "gemini-3.5-flash-lite"]]) {
+    const { calls, post } = setup({ modelName });
+    await post();
+    assert.equal(calls.request.model, expected);
+  }
 });
