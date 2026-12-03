@@ -15,6 +15,8 @@ jobs:
     timeout-minutes: 20
     env:
       NEXT_TELEMETRY_DISABLED: '1'
+      # Non-secret placeholder: build only; no authentication or production API calls.
+      NEXT_PUBLIC_FIREBASE_API_KEY: 'ci-build-only-not-used-for-authentication'
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
