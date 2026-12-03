@@ -92,11 +92,6 @@ export async function POST(request: Request) {
       httpOptions: {
         retryOptions: {
           attempts: 3,
-          initialDelay: 1,
-          maxDelay: 2,
-          expBase: 2,
-          jitter: 0.25,
-          httpStatusCodes: [429, 503],
         },
       },
     });
