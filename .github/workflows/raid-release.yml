@@ -1,0 +1,26 @@
+name: RAID release checks
+on:
+  pull_request:
+    paths:
+      - 'src/app/api/analyze-raid/**'
+      - 'tests/analyze-raid-availability.test.mjs'
+      - '.github/workflows/raid-release.yml'
+  push:
+    branches: ['fix/raid-model-unavailable-20261203']
+permissions:
+  contents: read
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      NEXT_TELEMETRY_DISABLED: '1'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - run: node --test tests/analyze-raid-availability.test.mjs
+      - run: npm ci --no-audit --no-fund
+      - run: npm run typecheck
+      - run: npm run build
